@@ -8,6 +8,15 @@ const { getJwtSecret } = require('../utils/authMiddleware');
 
 const MIN_PASSWORD_LENGTH = 8;
 
+// Restrict auth to college emails: name.YYBB###@sode-edu.in (case-insensitive)
+const COLLEGE_EMAIL_REGEX = /^[a-z]+\.\d{2}[a-z]{2}\d{3}@sode-edu\.in$/i;
+const COLLEGE_EMAIL_ERROR =
+  'Only college email IDs matching name.YYBB###@sode-edu.in (e.g., naman.24cs172@sode-edu.in) are allowed';
+
+function isValidCollegeEmail(email) {
+  return COLLEGE_EMAIL_REGEX.test(String(email || '').trim());
+}
+
 // Compared against when the email is unknown so "no such user" and "wrong password"
 // take about the same time (avoids revealing which emails have accounts).
 const DUMMY_HASH = bcrypt.hashSync(crypto.randomBytes(16).toString('hex'), 10);
@@ -51,8 +60,11 @@ exports.login = async (req, res) => {
     if (!email || !password) {
       return res.status(400).json({ error: 'Email and password are required' });
     }
+    if (!isValidCollegeEmail(email)) {
+      return res.status(400).json({ error: COLLEGE_EMAIL_ERROR });
+    }
 
-    const user = await store.users.findByEmail(String(email).trim());
+    const user = await store.users.findByEmail(String(email).trim().toLowerCase());
     const hash = user && user.passwordHash ? user.passwordHash : DUMMY_HASH;
     const isMatch = await bcrypt.compare(String(password), hash);
 
@@ -76,8 +88,8 @@ exports.register = async (req, res) => {
     if (!name || !email || !password) {
       return res.status(400).json({ error: 'Name, email, and password are required' });
     }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email))) {
-      return res.status(400).json({ error: 'Please enter a valid email address' });
+    if (!isValidCollegeEmail(email)) {
+      return res.status(400).json({ error: COLLEGE_EMAIL_ERROR });
     }
     if (String(password).length < MIN_PASSWORD_LENGTH) {
       return res.status(400).json({ error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters` });
@@ -149,13 +161,9 @@ exports.googleAuth = async (req, res) => {
       return res.status(401).json({ error: 'Your Google account email is not verified' });
     }
 
-    const email = payload.email.toLowerCase();
-    const allowedDomains = (process.env.GOOGLE_ALLOWED_DOMAINS || '')
-      .split(',')
-      .map(d => d.trim().toLowerCase())
-      .filter(Boolean);
-    if (allowedDomains.length && !allowedDomains.includes(email.split('@')[1]) && !adminEmails().includes(email)) {
-      return res.status(403).json({ error: 'Please sign in with your college Google account' });
+    const email = payload.email.trim().toLowerCase();
+    if (!isValidCollegeEmail(email)) {
+      return res.status(403).json({ error: COLLEGE_EMAIL_ERROR });
     }
 
     let user = await store.users.findByEmail(email);

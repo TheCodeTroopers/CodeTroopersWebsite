@@ -17,6 +17,9 @@ import logoImg from '../assets/codetrooperslogo.png';
 import styles from './Login.module.css';
 
 const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID;
+const COLLEGE_EMAIL_REGEX = /^[a-z]+\.\d{2}[a-z]{2}\d{3}@sode-edu\.in$/i;
+const COLLEGE_EMAIL_ERROR =
+  'Only college email IDs matching name.YYBB###@sode-edu.in (e.g., naman.24cs172@sode-edu.in) are allowed';
 
 export default function Login() {
   const [isRegister, setIsRegister] = useState(false);
@@ -31,6 +34,7 @@ export default function Login() {
   const [loading, setLoading] = useState(false);
   const [showForgotModal, setShowForgotModal] = useState(false);
   const [forgotEmail, setForgotEmail] = useState('');
+  const [forgotError, setForgotError] = useState('');
   const [forgotSuccess, setForgotSuccess] = useState(false);
 
   const { login, register, googleLogin, isAuthenticated, isAdmin } = useAuth();
@@ -60,6 +64,7 @@ export default function Login() {
     if (isRegister) {
       if (!name.trim()) return setError('Please enter your full name');
       if (!email.trim()) return setError('Please enter your email');
+      if (!COLLEGE_EMAIL_REGEX.test(email.trim())) return setError(COLLEGE_EMAIL_ERROR);
       if (password.length < 8) return setError('Password must be at least 8 characters');
       if (password !== confirmPassword) return setError('Passwords do not match');
 
@@ -81,6 +86,7 @@ export default function Login() {
       }
     } else {
       if (!email.trim()) return setError('Please enter your email');
+      if (!COLLEGE_EMAIL_REGEX.test(email.trim())) return setError(COLLEGE_EMAIL_ERROR);
       if (!password) return setError('Please enter your password');
 
       setLoading(true);
@@ -156,12 +162,18 @@ export default function Login() {
 
   const handleForgotSubmit = (e) => {
     e.preventDefault();
-    if (!forgotEmail) return;
+    setForgotError('');
+    if (!forgotEmail.trim()) return;
+    if (!COLLEGE_EMAIL_REGEX.test(forgotEmail.trim())) {
+      setForgotError(COLLEGE_EMAIL_ERROR);
+      return;
+    }
     setForgotSuccess(true);
     setTimeout(() => {
       setForgotSuccess(false);
       setShowForgotModal(false);
       setForgotEmail('');
+      setForgotError('');
     }, 2200);
   };
 
@@ -278,7 +290,7 @@ export default function Login() {
                 <input
                   id="auth-email"
                   type="email"
-                  placeholder="name@sode-edu.in"
+                  placeholder="name.24cs172@sode-edu.in"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   required
@@ -417,13 +429,19 @@ export default function Login() {
                 </div>
               ) : (
                 <form onSubmit={handleForgotSubmit}>
+                  {forgotError && (
+                    <div className={styles.errorAlert}>
+                      <HiExclamationCircle />
+                      <span>{forgotError}</span>
+                    </div>
+                  )}
                   <div className={styles.inputWrapper}>
                     <HiMail className={styles.inputIcon} />
                     <input
                       type="email"
-                      placeholder="your.email@sode-edu.in"
+                      placeholder="name.24cs172@sode-edu.in"
                       value={forgotEmail}
-                      onChange={(e) => setForgotEmail(e.target.value)}
+                      onChange={(e) => { setForgotEmail(e.target.value); setForgotError(''); }}
                       required
                     />
                   </div>
