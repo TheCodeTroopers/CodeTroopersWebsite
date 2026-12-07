@@ -47,6 +47,39 @@ import {
 import SEOHead from '../../components/SEOHead';
 import ImageUploadButton from '../../components/ImageUploadButton';
 import logoImg from '../../assets/codetrooperslogo.png';
+import {
+  MEMBER_CATEGORIES,
+  GALLERY_CATEGORIES,
+  normalizeExternalUrl,
+  displayUrl,
+  normalizeAppStatus,
+  getCandidateName,
+  getCandidateEmail,
+  getCandidatePhone,
+  getCandidateUsn,
+  getCandidateBranch,
+  getCandidateSemester,
+  getCandidateSkills,
+  getCandidateMotivation,
+  getCandidateResume,
+  getCandidateDomains,
+  getCandidateDate,
+  getCandidateId,
+  getAvailableDomains,
+  getAvailableAchievementCategories,
+  filterApplications,
+  filterMembers,
+  filterEvents,
+  filterAchievements,
+  filterBlogs,
+  filterGallery,
+  filterInquiries,
+  filterUsers,
+  sortByDateDesc,
+  parseCommaList,
+  mapAchievementToFormData,
+  buildAchievementPayload
+} from './adminHelpers';
 import styles from './AdminDashboard.module.css';
 
 export default function AdminDashboard() {
@@ -85,62 +118,33 @@ export default function AdminDashboard() {
   // Toast notification
   const [toast, setToast] = useState(null);
 
-  // Candidate Field Helpers (compatible with Supabase snake_case, JoinUs camelCase, and legacy schemas)
-  const getCandidateName = (app) => app?.name || app?.fullName || app?.full_name || 'Candidate';
-  const getCandidateEmail = (app) => app?.email || app?.collegeEmail || app?.college_email || '—';
-  const getCandidatePhone = (app) => app?.phone || app?.phone_number || '';
-  const getCandidateUsn = (app) => app?.usn || '—';
-  const getCandidateBranch = (app) => app?.branch || app?.department || '—';
-  const getCandidateSemester = (app) => {
-    if (app?.semester) {
-      return String(app.semester).toLowerCase().includes('sem') ? app.semester : `Sem ${app.semester}`;
-    }
-    return app?.year || '—';
-  };
-  const getCandidateSkills = (app) => app?.skills || app?.skillsExperience || app?.skills_experience || '';
-  const getCandidateMotivation = (app) => app?.whyJoin || app?.motivation || app?.why_join || '';
-  const getCandidateResume = (app) => 
-    app?.resumeUrl || 
-    app?.resume_url || 
-    app?.resume?.driveViewLink ||
-    app?.resume?.webViewLink ||
-    (typeof app?.resume === 'string' ? app.resume : null);
-  const getCandidateDomains = (app) => {
-    if (Array.isArray(app?.domains) && app.domains.length > 0) return app.domains;
-    if (typeof app?.domain === 'string' && app.domain.trim()) return [app.domain];
-    return ['General Track'];
-  };
-  const getCandidateDate = (app) => app?.appliedAt || app?.created_at || app?.createdAt || null;
-  const getCandidateId = (app) => app?.id || app?._id || app?.application_id || '';
-
   const showToast = (message, type = 'success') => {
     setToast({ message, type });
     setTimeout(() => setToast(null), 3500);
   };
 
-  // Safe tab change that resets tab-specific search & filters to prevent filter bleed
+  // Safe tab change that resets all tab-specific search & filters to prevent filter bleed
   const handleTabChange = (newTab) => {
     setActiveTab(newTab);
     setSearchQuery('');
     setFilterCategory('all');
+    setAppStatusFilter('all');
+    setAppDomainFilter('all');
     setSidebarOpen(false);
   };
 
-  // Initial Data Fetch
-  const loadAllData = async () => {
+  const resetActiveFilters = () => {
+    setSearchQuery('');
+    setFilterCategory('all');
+    setAppStatusFilter('all');
+    setAppDomainFilter('all');
+  };
+
+  // Initial / Manual Data Fetch
+  const loadAllData = async (isManualSync = false) => {
     setLoading(true);
     try {
-      const [
-        teamRes, 
-        eventsRes, 
-        achieveRes, 
-        blogsRes, 
-        galleryRes, 
-        contactRes, 
-        subRes,
-        usersRes,
-        appsRes
-      ] = await Promise.allSettled([
+      const results = await Promise.allSettled([
         getTeam(),
         getEvents(),
         getAchievements(),
@@ -151,6 +155,33 @@ export default function AdminDashboard() {
         getUsers(),
         getApplications()
       ]);
+
+      const [
+        teamRes,
+        eventsRes,
+        achieveRes,
+        blogsRes,
+        galleryRes,
+        contactRes,
+        subRes,
+        usersRes,
+        appsRes
+      ] = results;
+
+      const sectionNames = [
+        'Members',
+        'Events',
+        'Achievements',
+        'Blogs',
+        'Gallery',
+        'Settings',
+        'Inquiries',
+        'Users',
+        'Applications'
+      ];
+      const failedSections = results
+        .map((r, idx) => (r.status === 'rejected' ? sectionNames[idx] : null))
+        .filter(Boolean);
 
       if (teamRes.status === 'fulfilled') setMembers(teamRes.value.data?.members || []);
       if (eventsRes.status === 'fulfilled') setEvents(eventsRes.value.data?.events || []);
@@ -164,6 +195,15 @@ export default function AdminDashboard() {
         const d = appsRes.value.data;
         const list = Array.isArray(d) ? d : (d?.applications || d?.data || []);
         setApplications(list);
+      }
+
+      if (failedSections.length > 0) {
+        const summary = failedSections.length > 3
+          ? `${failedSections.length} sections failed to sync from server`
+          : `Failed to sync: ${failedSections.join(', ')}`;
+        showToast(summary, 'error');
+      } else if (isManualSync) {
+        showToast('Dashboard data synced successfully');
       }
     } catch (err) {
       console.error('Error loading dashboard data:', err);
@@ -226,6 +266,7 @@ export default function AdminDashboard() {
           date: new Date().toISOString().split('T')[0],
           description: '',
           image: '',
+          extraImages: '',
           tags: '',
           highlights: ''
         };
@@ -284,15 +325,7 @@ export default function AdminDashboard() {
           galleryUrls: Array.isArray(item.gallery) ? item.gallery.join('\n') : ''
         };
       case 'achievement':
-        return {
-          title: item.title || '',
-          category: item.category || 'community-impact',
-          date: item.date || '',
-          description: item.description || '',
-          image: Array.isArray(item.image) ? item.image[0] : item.image || '',
-          tags: Array.isArray(item.tags) ? item.tags.join(', ') : item.tags || '',
-          highlights: Array.isArray(item.highlights) ? item.highlights.join('\n') : item.highlights || ''
-        };
+        return mapAchievementToFormData(item);
       case 'blog':
         return {
           title: item.title || '',
@@ -327,8 +360,8 @@ export default function AdminDashboard() {
       if (modalType === 'member') {
         const payload = {
           ...formData,
-          position: formData.position ? (formData.position.includes(',') ? formData.position.split(',').map(s => s.trim()) : formData.position) : '',
-          team: formData.team ? (formData.team.includes(',') ? formData.team.split(',').map(s => s.trim()) : formData.team) : ''
+          position: parseCommaList(formData.position),
+          team: parseCommaList(formData.team)
         };
         if (editItem) {
           const res = await updateMember(editItem.id, payload);
@@ -358,17 +391,7 @@ export default function AdminDashboard() {
           showToast(`Created new event: ${payload.title}`);
         }
       } else if (modalType === 'achievement') {
-        const tagsArr = formData.tags
-          ? formData.tags.split(',').map(s => s.trim()).filter(Boolean)
-          : [];
-        const highlightsArr = formData.highlights
-          ? formData.highlights.split('\n').map(s => s.trim()).filter(Boolean)
-          : [];
-        const payload = {
-          ...formData,
-          tags: tagsArr,
-          highlights: highlightsArr
-        };
+        const payload = buildAchievementPayload(formData, editItem);
         if (editItem) {
           const res = await updateAchievement(editItem.id, payload);
           setAchievements(prev => prev.map(a => a.id === editItem.id ? res.data : a));
@@ -511,6 +534,36 @@ export default function AdminDashboard() {
     }
   };
 
+  // Derived counts, dynamic filter options, and filtered datasets
+  const pendingAppCount = applications.filter(a => normalizeAppStatus(a) === 'pending').length;
+  const publishedBlogsCount = blogs.filter(b => String(b?.status || 'published').toLowerCase() === 'published').length;
+  const draftBlogsCount = blogs.length - publishedBlogsCount;
+
+  const availableDomains = getAvailableDomains(applications);
+  const availableAchievementCategories = getAvailableAchievementCategories(achievements);
+
+  const filteredApplications = filterApplications(applications, {
+    searchQuery,
+    statusFilter: appStatusFilter,
+    domainFilter: appDomainFilter
+  });
+  const filteredMembers = filterMembers(members, { searchQuery, categoryFilter: filterCategory });
+  const filteredEvents = filterEvents(events, { searchQuery, typeFilter: filterCategory });
+  const filteredAchievements = filterAchievements(achievements, { searchQuery, categoryFilter: filterCategory });
+  const filteredBlogs = filterBlogs(blogs, { searchQuery, statusFilter: filterCategory });
+  const filteredGallery = filterGallery(gallery, { searchQuery, categoryFilter: filterCategory });
+  const filteredInquiries = filterInquiries(submissions, searchQuery);
+  const filteredUsers = filterUsers(usersList, searchQuery);
+
+  const recentEvents = sortByDateDesc(events, e => e?.date).slice(0, 5);
+  const recentBlogs = sortByDateDesc(blogs, b => b?.date).slice(0, 5);
+
+  const hasActiveSearchOrFilter =
+    Boolean(searchQuery.trim()) ||
+    filterCategory !== 'all' ||
+    appStatusFilter !== 'all' ||
+    appDomainFilter !== 'all';
+
   return (
     <div className={styles.adminDashboard}>
       <SEOHead title="Admin Operations Console — CodeTroopers" description="CodeTroopers Club Administrative Management Dashboard" />
@@ -568,7 +621,7 @@ export default function AdminDashboard() {
             <HiClipboardCheck className={styles.navIcon} />
             <span>Recruitment</span>
             {applications.length > 0 && (
-              <span className={`${styles.counterBadge} ${applications.some(a => a.status === 'pending') ? styles.counterPending : ''}`}>
+              <span className={`${styles.counterBadge} ${pendingAppCount > 0 ? styles.counterPending : ''}`}>
                 {applications.length}
               </span>
             )}
@@ -718,6 +771,13 @@ export default function AdminDashboard() {
 
         {/* Content Views */}
         <div className={styles.contentBody}>
+          {loading && (
+            <div className={styles.loadingBar} role="status" aria-live="polite">
+              <span className={styles.loadingDot}></span>
+              <span>Syncing dashboard records...</span>
+            </div>
+          )}
+
           {/* TAB 1: OVERVIEW */}
           {activeTab === 'overview' && (
             <div className={styles.overviewContainer}>
@@ -728,7 +788,7 @@ export default function AdminDashboard() {
                   <div className={styles.statNumber}>{applications.length}</div>
                   <div className={styles.statLabel}>Recruitment Applications</div>
                   <span className={styles.statHint}>
-                    {applications.filter(a => a.status === 'pending').length} pending review →
+                    {pendingAppCount} pending review →
                   </span>
                 </div>
 
@@ -755,9 +815,11 @@ export default function AdminDashboard() {
 
                 <div className={styles.statCard} onClick={() => handleTabChange('blogs')}>
                   <div className={`${styles.statIconWrapper} ${styles.statBlogIcon}`}><HiDocumentText /></div>
-                  <div className={styles.statNumber}>{blogs.length}</div>
+                  <div className={styles.statNumber}>{publishedBlogsCount}</div>
                   <div className={styles.statLabel}>Published Blogs</div>
-                  <span className={styles.statHint}>Articles & news →</span>
+                  <span className={styles.statHint}>
+                    {draftBlogsCount > 0 ? `${draftBlogsCount} draft${draftBlogsCount === 1 ? '' : 's'} · Manage →` : 'Articles & news →'}
+                  </span>
                 </div>
 
                 <div className={styles.statCard} onClick={() => handleTabChange('gallery')}>
@@ -895,18 +957,26 @@ export default function AdminDashboard() {
                         </tr>
                       </thead>
                       <tbody>
-                        {events.slice(0, 5).map(e => (
-                          <tr key={e.id}>
-                            <td className={styles.strongCell}>{e.title}</td>
-                            <td><span className={styles.badgeSm}>{e.type}</span></td>
-                            <td>{e.date}</td>
-                            <td>
-                              <span className={e.status === 'upcoming' ? styles.statusUpcoming : styles.statusPast}>
-                                {e.status}
-                              </span>
+                        {recentEvents.length === 0 ? (
+                          <tr>
+                            <td colSpan={4} className={styles.emptyStateCell}>
+                              No events recorded yet.
                             </td>
                           </tr>
-                        ))}
+                        ) : (
+                          recentEvents.map(e => (
+                            <tr key={e.id}>
+                              <td className={styles.strongCell}>{e.title}</td>
+                              <td><span className={styles.badgeSm}>{e.type}</span></td>
+                              <td>{e.date || '—'}</td>
+                              <td>
+                                <span className={e.status === 'upcoming' ? styles.statusUpcoming : styles.statusPast}>
+                                  {e.status}
+                                </span>
+                              </td>
+                            </tr>
+                          ))
+                        )}
                       </tbody>
                     </table>
                   </div>
@@ -931,18 +1001,26 @@ export default function AdminDashboard() {
                         </tr>
                       </thead>
                       <tbody>
-                        {blogs.slice(0, 5).map(b => (
-                          <tr key={b.id}>
-                            <td className={styles.strongCell}>{b.title}</td>
-                            <td>{b.author}</td>
-                            <td>{b.date}</td>
-                            <td>
-                              <span className={b.status === 'published' ? styles.statusPublished : styles.statusDraft}>
-                                {b.status}
-                              </span>
+                        {recentBlogs.length === 0 ? (
+                          <tr>
+                            <td colSpan={4} className={styles.emptyStateCell}>
+                              No blog articles published yet.
                             </td>
                           </tr>
-                        ))}
+                        ) : (
+                          recentBlogs.map(b => (
+                            <tr key={b.id}>
+                              <td className={styles.strongCell}>{b.title}</td>
+                              <td>{b.author}</td>
+                              <td>{b.date || '—'}</td>
+                              <td>
+                                <span className={(b.status || 'published') === 'published' ? styles.statusPublished : styles.statusDraft}>
+                                  {b.status || 'published'}
+                                </span>
+                              </td>
+                            </tr>
+                          ))
+                        )}
                       </tbody>
                     </table>
                   </div>
@@ -972,10 +1050,11 @@ export default function AdminDashboard() {
                   <button 
                     type="button" 
                     className={styles.bannerDocBtn}
-                    onClick={() => loadAllData()}
+                    onClick={() => loadAllData(true)}
+                    disabled={loading}
                     title="Fetch latest candidate applications"
                   >
-                    <HiClock /> Sync Now
+                    <HiClock /> {loading ? 'Syncing...' : 'Sync Now'}
                   </button>
                 </div>
               </div>
@@ -988,31 +1067,31 @@ export default function AdminDashboard() {
                 </div>
                 <div className={styles.metricItem}>
                   <div className={styles.metricValue} style={{ color: '#fbbf24' }}>
-                    {applications.filter(a => a.status === 'pending').length}
+                    {applications.filter(a => normalizeAppStatus(a) === 'pending').length}
                   </div>
                   <div className={styles.metricLabel}>Pending Review</div>
                 </div>
                 <div className={styles.metricItem}>
                   <div className={styles.metricValue} style={{ color: '#60a5fa' }}>
-                    {applications.filter(a => a.status === 'reviewing').length}
+                    {applications.filter(a => normalizeAppStatus(a) === 'reviewing').length}
                   </div>
                   <div className={styles.metricLabel}>Under Review</div>
                 </div>
                 <div className={styles.metricItem}>
                   <div className={styles.metricValue} style={{ color: '#c084fc' }}>
-                    {applications.filter(a => a.status === 'shortlisted').length}
+                    {applications.filter(a => normalizeAppStatus(a) === 'shortlisted').length}
                   </div>
                   <div className={styles.metricLabel}>Shortlisted</div>
                 </div>
                 <div className={styles.metricItem}>
                   <div className={styles.metricValue} style={{ color: '#34d399' }}>
-                    {applications.filter(a => a.status === 'accepted').length}
+                    {applications.filter(a => normalizeAppStatus(a) === 'accepted').length}
                   </div>
                   <div className={styles.metricLabel}>Accepted</div>
                 </div>
                 <div className={styles.metricItem}>
                   <div className={styles.metricValue} style={{ color: '#f87171' }}>
-                    {applications.filter(a => a.status === 'rejected').length}
+                    {applications.filter(a => normalizeAppStatus(a) === 'rejected').length}
                   </div>
                   <div className={styles.metricLabel}>Rejected</div>
                 </div>
@@ -1050,12 +1129,9 @@ export default function AdminDashboard() {
                     onChange={(e) => setAppDomainFilter(e.target.value)}
                   >
                     <option value="all">All Domains</option>
-                    <option value="web">Web Development</option>
-                    <option value="app">App Development</option>
-                    <option value="ai">AI / Machine Learning</option>
-                    <option value="cloud">Cloud / DevOps</option>
-                    <option value="design">UI/UX Design</option>
-                    <option value="competitive">Competitive Programming</option>
+                    {availableDomains.map(domain => (
+                      <option key={domain} value={domain}>{domain}</option>
+                    ))}
                   </select>
                 </div>
               </div>
@@ -1076,24 +1152,25 @@ export default function AdminDashboard() {
                     </tr>
                   </thead>
                   <tbody>
-                    {applications
-                      .filter(app => {
-                        const matchStatus = appStatusFilter === 'all' || app.status?.toLowerCase() === appStatusFilter.toLowerCase();
-                        const domains = getCandidateDomains(app);
-                        const matchDomain = appDomainFilter === 'all' || 
-                          domains.some(d => d.toLowerCase().includes(appDomainFilter.toLowerCase()));
-                        
-                        const q = searchQuery.toLowerCase();
-                        const name = getCandidateName(app).toLowerCase();
-                        const email = getCandidateEmail(app).toLowerCase();
-                        const usn = getCandidateUsn(app).toLowerCase();
-                        const branch = getCandidateBranch(app).toLowerCase();
-                        const skills = getCandidateSkills(app).toLowerCase();
-                        const matchSearch = !q || name.includes(q) || email.includes(q) || usn.includes(q) || branch.includes(q) || skills.includes(q);
-
-                        return matchStatus && matchDomain && matchSearch;
-                      })
-                      .map(app => {
+                    {filteredApplications.length === 0 ? (
+                      <tr>
+                        <td colSpan={8} className={styles.emptyStateCell}>
+                          {applications.length === 0 ? (
+                            'No recruitment applications recorded. Once applicants submit via the Join Us portal, their metadata and Google Drive resumes will appear here.'
+                          ) : (
+                            <div className={styles.emptyStateBox}>
+                              <span>No applications match your current search or filter criteria.</span>
+                              {hasActiveSearchOrFilter && (
+                                <button type="button" className={styles.clearFilterBtn} onClick={resetActiveFilters}>
+                                  Clear Filters
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredApplications.map(app => {
                         const appId = getCandidateId(app);
                         const appName = getCandidateName(app);
                         const appEmail = getCandidateEmail(app);
@@ -1193,13 +1270,7 @@ export default function AdminDashboard() {
                             </td>
                           </tr>
                         );
-                      })}
-                    {applications.length === 0 && (
-                      <tr>
-                        <td colSpan={8} style={{ textAlign: 'center', padding: '3.5rem 1rem', color: 'var(--text-muted)' }}>
-                          No recruitment applications recorded. Once applicants submit via the Join Us portal, their metadata and Google Drive resumes will appear here.
-                        </td>
-                      </tr>
+                      })
                     )}
                   </tbody>
                 </table>
@@ -1228,11 +1299,9 @@ export default function AdminDashboard() {
                     onChange={(e) => setFilterCategory(e.target.value)}
                   >
                     <option value="all">All Categories</option>
-                    <option value="club-head">Club Head</option>
-                    <option value="workbench-head">Workbench Head</option>
-                    <option value="faculty-coordinator">Faculty Coordinator</option>
-                    <option value="lead">Lead</option>
-                    <option value="member">Member</option>
+                    {MEMBER_CATEGORIES.map(cat => (
+                      <option key={cat.value} value={cat.value}>{cat.label}</option>
+                    ))}
                   </select>
                 </div>
 
@@ -1259,33 +1328,41 @@ export default function AdminDashboard() {
                     </tr>
                   </thead>
                   <tbody>
-                    {members
-                      .filter(m => {
-                        const matchCat = filterCategory === 'all' || m.category === filterCategory;
-                        const q = searchQuery.toLowerCase();
-                        const matchQ = !q || 
-                          m.name.toLowerCase().includes(q) || 
-                          (typeof m.position === 'string' && m.position.toLowerCase().includes(q)) ||
-                          m.department?.toLowerCase().includes(q);
-                        return matchCat && matchQ;
-                      })
-                      .map(m => (
+                    {filteredMembers.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className={styles.emptyStateCell}>
+                          {members.length === 0 ? (
+                            'No members recorded yet.'
+                          ) : (
+                            <div className={styles.emptyStateBox}>
+                              <span>No members match your current search or category filter.</span>
+                              {hasActiveSearchOrFilter && (
+                                <button type="button" className={styles.clearFilterBtn} onClick={resetActiveFilters}>
+                                  Clear Filters
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredMembers.map(m => (
                         <tr key={m.id}>
                           <td>
                             <div className={styles.memberCell}>
                               <img 
-                                src={m.photo || 'https://api.dicebear.com/7.x/bottts/svg?seed=' + encodeURIComponent(m.name)} 
+                                src={m.photo || 'https://api.dicebear.com/7.x/bottts/svg?seed=' + encodeURIComponent(m.name || 'Member')} 
                                 alt={m.name} 
                                 className={styles.memberAvatar}
                                 onError={(e) => {
                                   e.target.onerror = null;
-                                  e.target.src = 'https://api.dicebear.com/7.x/bottts/svg?seed=' + encodeURIComponent(m.name);
+                                  e.target.src = 'https://api.dicebear.com/7.x/bottts/svg?seed=' + encodeURIComponent(m.name || 'Member');
                                 }}
                               />
                               <div>
                                 <div className={styles.strongCell}>{m.name}</div>
                                 {m.linkedin && (
-                                  <a href={m.linkedin} target="_blank" rel="noreferrer" className={styles.linkSm}>LinkedIn</a>
+                                  <a href={normalizeExternalUrl(m.linkedin)} target="_blank" rel="noreferrer" className={styles.linkSm}>LinkedIn</a>
                                 )}
                               </div>
                             </div>
@@ -1320,7 +1397,8 @@ export default function AdminDashboard() {
                             </div>
                           </td>
                         </tr>
-                      ))}
+                      ))
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -1379,14 +1457,25 @@ export default function AdminDashboard() {
                     </tr>
                   </thead>
                   <tbody>
-                    {events
-                      .filter(e => {
-                        const matchType = filterCategory === 'all' || e.type === filterCategory;
-                        const q = searchQuery.toLowerCase();
-                        const matchQ = !q || e.title.toLowerCase().includes(q) || e.venue?.toLowerCase().includes(q);
-                        return matchType && matchQ;
-                      })
-                      .map(ev => (
+                    {filteredEvents.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className={styles.emptyStateCell}>
+                          {events.length === 0 ? (
+                            'No events recorded yet.'
+                          ) : (
+                            <div className={styles.emptyStateBox}>
+                              <span>No events match your current search or type filter.</span>
+                              {hasActiveSearchOrFilter && (
+                                <button type="button" className={styles.clearFilterBtn} onClick={resetActiveFilters}>
+                                  Clear Filters
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredEvents.map(ev => (
                         <tr key={ev.id}>
                           <td className={styles.strongCell}>
                             <div className={styles.eventTitleRow}>
@@ -1398,10 +1487,10 @@ export default function AdminDashboard() {
                           </td>
                           <td><span className={styles.badgeSm}>{ev.type}</span></td>
                           <td>
-                            <div>{ev.date}</div>
+                            <div>{ev.date || '—'}</div>
                             <small className={styles.timeText}>{ev.time}</small>
                           </td>
-                          <td>{ev.venue}</td>
+                          <td>{ev.venue || '—'}</td>
                           <td>{ev.organizer || '—'}</td>
                           <td>
                             <span className={ev.status === 'upcoming' ? styles.statusUpcoming : styles.statusPast}>
@@ -1429,7 +1518,8 @@ export default function AdminDashboard() {
                             </div>
                           </td>
                         </tr>
-                      ))}
+                      ))
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -1445,11 +1535,22 @@ export default function AdminDashboard() {
                     <HiSearch className={styles.searchIcon} />
                     <input 
                       type="text" 
-                      placeholder="Search milestone title, tag..." 
+                      placeholder="Search milestone title, tag, category..." 
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
                     />
                   </div>
+
+                  <select
+                    className={styles.selectFilter}
+                    value={filterCategory}
+                    onChange={(e) => setFilterCategory(e.target.value)}
+                  >
+                    <option value="all">All Categories</option>
+                    {availableAchievementCategories.map(cat => (
+                      <option key={cat.value} value={cat.value}>{cat.label}</option>
+                    ))}
+                  </select>
                 </div>
 
                 <button 
@@ -1474,19 +1575,32 @@ export default function AdminDashboard() {
                     </tr>
                   </thead>
                   <tbody>
-                    {achievements
-                      .filter(a => {
-                        const q = searchQuery.toLowerCase();
-                        return !q || a.title.toLowerCase().includes(q) || (a.tags && a.tags.some(t => t.toLowerCase().includes(q)));
-                      })
-                      .map(ach => (
+                    {filteredAchievements.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className={styles.emptyStateCell}>
+                          {achievements.length === 0 ? (
+                            'No achievements recorded yet.'
+                          ) : (
+                            <div className={styles.emptyStateBox}>
+                              <span>No achievements match your current search or category filter.</span>
+                              {hasActiveSearchOrFilter && (
+                                <button type="button" className={styles.clearFilterBtn} onClick={resetActiveFilters}>
+                                  Clear Filters
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredAchievements.map(ach => (
                         <tr key={ach.id}>
                           <td className={styles.strongCell}>{ach.title}</td>
                           <td><span className={styles.badgeSm}>{ach.category}</span></td>
                           <td>{ach.date}</td>
                           <td>
                             <div className={styles.tagsSm}>
-                              {(ach.tags || []).slice(0, 3).map(t => (
+                              {(Array.isArray(ach.tags) ? ach.tags : []).slice(0, 3).map(t => (
                                 <span key={t} className={styles.tagChipSm}>#{t}</span>
                               ))}
                             </div>
@@ -1513,7 +1627,8 @@ export default function AdminDashboard() {
                             </div>
                           </td>
                         </tr>
-                      ))}
+                      ))
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -1569,14 +1684,25 @@ export default function AdminDashboard() {
                     </tr>
                   </thead>
                   <tbody>
-                    {blogs
-                      .filter(b => {
-                        const matchStatus = filterCategory === 'all' || b.status === filterCategory;
-                        const q = searchQuery.toLowerCase();
-                        const matchQ = !q || b.title.toLowerCase().includes(q) || b.author.toLowerCase().includes(q);
-                        return matchStatus && matchQ;
-                      })
-                      .map(blog => (
+                    {filteredBlogs.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className={styles.emptyStateCell}>
+                          {blogs.length === 0 ? (
+                            'No blog articles recorded yet.'
+                          ) : (
+                            <div className={styles.emptyStateBox}>
+                              <span>No blog articles match your current search or status filter.</span>
+                              {hasActiveSearchOrFilter && (
+                                <button type="button" className={styles.clearFilterBtn} onClick={resetActiveFilters}>
+                                  Clear Filters
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredBlogs.map(blog => (
                         <tr key={blog.id}>
                           <td className={styles.strongCell}>
                             <div className={styles.blogRowTitle}>
@@ -1590,8 +1716,8 @@ export default function AdminDashboard() {
                           <td>{blog.date}</td>
                           <td>{blog.readTime}</td>
                           <td>
-                            <span className={blog.status === 'published' ? styles.statusPublished : styles.statusDraft}>
-                              {blog.status}
+                            <span className={(blog.status || 'published') === 'published' ? styles.statusPublished : styles.statusDraft}>
+                              {blog.status || 'published'}
                             </span>
                           </td>
                           <td style={{ textAlign: 'right' }}>
@@ -1623,7 +1749,8 @@ export default function AdminDashboard() {
                             </div>
                           </td>
                         </tr>
-                      ))}
+                      ))
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -1639,11 +1766,22 @@ export default function AdminDashboard() {
                     <HiSearch className={styles.searchIcon} />
                     <input 
                       type="text" 
-                      placeholder="Search gallery collection..." 
+                      placeholder="Search gallery collection or category..." 
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
                     />
                   </div>
+
+                  <select
+                    className={styles.selectFilter}
+                    value={filterCategory}
+                    onChange={(e) => setFilterCategory(e.target.value)}
+                  >
+                    <option value="all">All Categories</option>
+                    {GALLERY_CATEGORIES.map(cat => (
+                      <option key={cat.value} value={cat.value}>{cat.label}</option>
+                    ))}
+                  </select>
                 </div>
 
                 <button 
@@ -1655,10 +1793,24 @@ export default function AdminDashboard() {
                 </button>
               </div>
 
-              <div className={styles.galleryGrid}>
-                {gallery
-                  .filter(g => !searchQuery || g.title.toLowerCase().includes(searchQuery.toLowerCase()))
-                  .map(g => (
+              {filteredGallery.length === 0 ? (
+                <div className={styles.panelCard}>
+                  <div className={styles.emptyStateBox} style={{ padding: '2.5rem 1rem' }}>
+                    <span>
+                      {gallery.length === 0
+                        ? 'No gallery collections recorded yet.'
+                        : 'No gallery collections match your current search or category filter.'}
+                    </span>
+                    {gallery.length > 0 && hasActiveSearchOrFilter && (
+                      <button type="button" className={styles.clearFilterBtn} onClick={resetActiveFilters}>
+                        Clear Filters
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className={styles.galleryGrid}>
+                  {filteredGallery.map(g => (
                     <div key={g.id} className={styles.galleryCard}>
                       <img 
                         src={g.cover || (g.images && g.images[0]) || '/images/default-cover.jpg'} 
@@ -1690,7 +1842,8 @@ export default function AdminDashboard() {
                       </div>
                     </div>
                   ))}
-              </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -1724,28 +1877,30 @@ export default function AdminDashboard() {
                     </tr>
                   </thead>
                   <tbody>
-                    {submissions.length === 0 ? (
+                    {filteredInquiries.length === 0 ? (
                       <tr>
-                        <td colSpan={6} style={{ textAlign: 'center', padding: '3rem' }}>
-                          No inquiries recorded yet. Messages sent via Contact form will appear here.
+                        <td colSpan={6} className={styles.emptyStateCell}>
+                          {submissions.length === 0 ? (
+                            'No inquiries recorded yet. Messages sent via Contact form will appear here.'
+                          ) : (
+                            <div className={styles.emptyStateBox}>
+                              <span>No inquiries match your current search query.</span>
+                              {hasActiveSearchOrFilter && (
+                                <button type="button" className={styles.clearFilterBtn} onClick={resetActiveFilters}>
+                                  Clear Filters
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </td>
                       </tr>
                     ) : (
-                      submissions
-                        .filter(sub => {
-                          const q = searchQuery.toLowerCase();
-                          return !q || 
-                            sub.name?.toLowerCase().includes(q) || 
-                            sub.email?.toLowerCase().includes(q) || 
-                            sub.subject?.toLowerCase().includes(q) ||
-                            sub.message?.toLowerCase().includes(q);
-                        })
-                        .map(sub => (
+                      filteredInquiries.map(sub => (
                         <tr key={sub.id}>
                           <td className={styles.strongCell}>{sub.name}</td>
                           <td>{sub.email}</td>
                           <td>{sub.subject}</td>
-                          <td>{new Date(sub.submittedAt).toLocaleString()}</td>
+                          <td>{sub.submittedAt ? new Date(sub.submittedAt).toLocaleString() : '—'}</td>
                           <td className={styles.truncateCell}>{sub.message}</td>
                           <td style={{ textAlign: 'right' }}>
                             <div className={styles.rowActions}>
@@ -1813,25 +1968,44 @@ export default function AdminDashboard() {
                       </tr>
                     </thead>
                     <tbody>
-                      {usersList
-                        .filter(u => {
-                          const q = searchQuery.toLowerCase();
-                          return !q || 
-                            u.name?.toLowerCase().includes(q) || 
-                            u.email?.toLowerCase().includes(q);
-                        })
-                        .map(u => (
+                      {filteredUsers.length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className={styles.emptyStateCell}>
+                            {usersList.length === 0 ? (
+                              'No registered users found.'
+                            ) : (
+                              <div className={styles.emptyStateBox}>
+                                <span>No users match your current search query.</span>
+                                {hasActiveSearchOrFilter && (
+                                  <button type="button" className={styles.clearFilterBtn} onClick={resetActiveFilters}>
+                                    Clear Filters
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredUsers.map(u => (
                           <tr key={u.id}>
                             <td>
                               <div className={styles.memberCell}>
-                                <img src={u.avatar} alt={u.name} className={styles.memberAvatar} />
+                                <img
+                                  src={u.avatar || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(u.name || u.email || 'User')}`}
+                                  alt={u.name}
+                                  className={styles.memberAvatar}
+                                  onError={(e) => {
+                                    e.target.onerror = null;
+                                    e.target.src = `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(u.name || u.email || 'User')}`;
+                                  }}
+                                />
                                 <span className={styles.strongCell}>{u.name}</span>
                               </div>
                             </td>
                             <td>{u.email}</td>
                             <td>
                               <span className={u.role === 'admin' ? styles.adminRoleBadge : styles.memberRoleBadge}>
-                                {u.role.toUpperCase()}
+                                {(u.role || 'member').toUpperCase()}
                               </span>
                             </td>
                             <td>{u.createdAt ? new Date(u.createdAt).toLocaleDateString() : '—'}</td>
@@ -1859,7 +2033,8 @@ export default function AdminDashboard() {
                               )}
                             </td>
                           </tr>
-                        ))}
+                        ))
+                      )}
                     </tbody>
                   </table>
                 </div>
@@ -2026,11 +2201,12 @@ export default function AdminDashboard() {
                           value={formData.category || 'member'} 
                           onChange={(e) => setFormData({ ...formData, category: e.target.value })}
                         >
-                          <option value="club-head">Club Head</option>
-                          <option value="workbench-head">Workbench Head</option>
-                          <option value="faculty-coordinator">Faculty Coordinator</option>
-                          <option value="lead">Lead</option>
-                          <option value="member">Member</option>
+                          {MEMBER_CATEGORIES.map(cat => (
+                            <option key={cat.value} value={cat.value}>{cat.label}</option>
+                          ))}
+                          {formData.category && !MEMBER_CATEGORIES.some(c => c.value === formData.category) && (
+                            <option value={formData.category}>{formData.category}</option>
+                          )}
                         </select>
                       </div>
 
@@ -2084,6 +2260,16 @@ export default function AdminDashboard() {
                           onChange={(e) => setFormData({ ...formData, linkedin: e.target.value })}
                         />
                       </div>
+                    </div>
+
+                    <div className={styles.formGroup}>
+                      <label>GitHub Profile URL</label>
+                      <input 
+                        type="url" 
+                        placeholder="https://github.com/..." 
+                        value={formData.github || ''} 
+                        onChange={(e) => setFormData({ ...formData, github: e.target.value })}
+                      />
                     </div>
                   </>
                 )}
@@ -2241,6 +2427,25 @@ export default function AdminDashboard() {
                         />
                         <ImageUploadButton folder="achievements" onUploaded={(urls) => setFormData(prev => ({ ...prev, image: urls[0] }))} />
                       </div>
+                    </div>
+
+                    <div className={styles.formGroup}>
+                      <label>Additional Images (One image URL per line)</label>
+                      <textarea
+                        rows={2}
+                        placeholder="/uploads/achievements/2.jpg"
+                        value={formData.extraImages || ''}
+                        onChange={(e) => setFormData({ ...formData, extraImages: e.target.value })}
+                      />
+                      <ImageUploadButton
+                        folder="achievements"
+                        multiple
+                        label="Upload additional photos"
+                        onUploaded={(urls) => setFormData(prev => ({
+                          ...prev,
+                          extraImages: [prev.extraImages, ...urls].filter(Boolean).join('\n')
+                        }))}
+                      />
                     </div>
 
                     <div className={styles.formGroup}>
@@ -2676,8 +2881,8 @@ export default function AdminDashboard() {
                       <div className={styles.appDetailCard}>
                         <div className={styles.appDetailCardLabel}>GitHub Profile</div>
                         <div className={styles.appDetailCardValue}>
-                          <a href={selectedApplication.github} target="_blank" rel="noopener noreferrer">
-                            {selectedApplication.github.replace('https://', '')}
+                          <a href={normalizeExternalUrl(selectedApplication.github)} target="_blank" rel="noopener noreferrer">
+                            {displayUrl(selectedApplication.github)}
                           </a>
                         </div>
                       </div>
@@ -2687,8 +2892,8 @@ export default function AdminDashboard() {
                       <div className={styles.appDetailCard}>
                         <div className={styles.appDetailCardLabel}>LinkedIn Profile</div>
                         <div className={styles.appDetailCardValue}>
-                          <a href={selectedApplication.linkedin} target="_blank" rel="noopener noreferrer">
-                            {selectedApplication.linkedin.replace('https://', '')}
+                          <a href={normalizeExternalUrl(selectedApplication.linkedin)} target="_blank" rel="noopener noreferrer">
+                            {displayUrl(selectedApplication.linkedin)}
                           </a>
                         </div>
                       </div>
@@ -2698,8 +2903,8 @@ export default function AdminDashboard() {
                       <div className={styles.appDetailCard}>
                         <div className={styles.appDetailCardLabel}>Portfolio / Works</div>
                         <div className={styles.appDetailCardValue}>
-                          <a href={selectedApplication.portfolio} target="_blank" rel="noopener noreferrer">
-                            {selectedApplication.portfolio.replace('https://', '')}
+                          <a href={normalizeExternalUrl(selectedApplication.portfolio)} target="_blank" rel="noopener noreferrer">
+                            {displayUrl(selectedApplication.portfolio)}
                           </a>
                         </div>
                       </div>
